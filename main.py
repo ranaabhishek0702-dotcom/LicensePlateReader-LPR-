@@ -2,13 +2,15 @@
 """
 main.py - Real-Time Automatic Number Plate Recognition (ANPR)
 
-Processes video streams in real-time, executing candidate plate localization
-and providing multi-stage pipeline visualization.
+Processes video streams in real-time, executing candidate plate localization,
+character segmentation, and OCR recognition with temporal stabilization.
 """
 
 import argparse
 import os
 import sys
+import time
+import csv
 
 try:
     import cv2
@@ -18,17 +20,17 @@ except ImportError:
     np = None
 
 from src.preprocessor import Preprocessor
-from src.plate_finder import PlateFinder
+from src.pipeline import ANPRPipeline
 
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Real-time video pipeline for vehicle license plate detection."
+        description="Real-time end-to-end video pipeline for Automatic Number Plate Recognition."
     )
     parser.add_argument(
         "video",
         type=str,
-        help="Path to the video file to be processed."
+        help="Path to the video file to be processed (or camera index like '0')."
     )
     parser.add_argument(
         "--view",
@@ -37,11 +39,13 @@ def parse_args():
         choices=["detected", "grid", "original", "gray", "blurred", "edges"],
         help="Initial view mode: 'detected', 'grid', 'original', 'gray', 'blurred', or 'edges' (default: detected)."
     )
+    parser.add_argument("--model", type=str, default="models/char_cnn.keras", help="Path to trained Keras CNN model.")
+    parser.add_argument("--use-tesseract", action="store_true", help="Use Tesseract OCR backend instead of Keras CNN.")
     parser.add_argument("--min-area", type=float, default=800.0, help="Min plate area in pixels.")
     parser.add_argument("--max-area", type=float, default=50000.0, help="Max plate area in pixels.")
-    parser.add_argument("--min-ratio", type=float, default=2.0, help="Min aspect ratio (w/h).")
-    parser.add_argument("--max-ratio", type=float, default=6.0, help="Max aspect ratio (w/h).")
-    parser.add_argument("--max-tilt", type=float, default=15.0, help="Max tilt angle in degrees.")
+    parser.add_argument("--min-chars", type=int, default=4, help="Min plate character count.")
+    parser.add_argument("--max-chars", type=int, default=12, help="Max plate character count.")
+    parser.add_argument("--csv", type=str, default="output/detections.csv", help="Path to CSV file for logging unique plates.")
     return parser.parse_args()
 
 
@@ -84,20 +88,21 @@ def build_grid_view(proc_dict: dict, display_width: int, display_height: int) ->
 
 
 def run_pipeline(
-    video_path: str,
+    video_source: str,
     initial_view: str = "detected",
+    model_path: str = "models/char_cnn.keras",
+    use_tesseract: bool = False,
     min_area: float = 800.0,
     max_area: float = 50000.0,
-    min_ratio: float = 2.0,
-    max_ratio: float = 6.0,
-    max_tilt: float = 15.0,
+    min_chars: int = 4,
+    max_chars: int = 12,
+    csv_log_path: str = "output/detections.csv",
 ):
-    if not os.path.exists(video_path):
-        print(f"Error: Video file not found: '{video_path}'", file=sys.stderr)
-        sys.exit(1)
-
-    if not os.path.isfile(video_path):
-        print(f"Error: Specified path is not a valid file: '{video_path}'", file=sys.stderr)
+    # Support webcam index if digit
+    if video_source.isdigit():
+        video_source = int(video_source)
+    elif not os.path.exists(video_source):
+        print(f"Error: Video file not found: '{video_source}'", file=sys.stderr)
         sys.exit(1)
 
     if cv2 is None or np is None:
@@ -105,9 +110,9 @@ def run_pipeline(
         print("Please install requirements using: pip install -r requirements.txt", file=sys.stderr)
         sys.exit(1)
 
-    cap = cv2.VideoCapture(video_path)
+    cap = cv2.VideoCapture(video_source)
     if not cap.isOpened():
-        print(f"Error: OpenCV could not open video file: '{video_path}'", file=sys.stderr)
+        print(f"Error: OpenCV could not open video source: '{video_source}'", file=sys.stderr)
         sys.exit(1)
 
     fps = cap.get(cv2.CAP_PROP_FPS)
@@ -121,41 +126,73 @@ def run_pipeline(
     disp_h = int(orig_h * scale)
 
     preprocessor = Preprocessor(blur_ksize=(7, 7), sobel_ksize=3)
-    plate_finder = PlateFinder(
-        min_area=min_area,
-        max_area=max_area,
-        min_ratio=min_ratio,
-        max_ratio=max_ratio,
-        max_tilt=max_tilt,
+    pipeline = ANPRPipeline(
+        model_path=model_path,
+        use_tesseract=use_tesseract,
+        min_plate_area=min_area,
+        max_plate_area=max_area,
+        min_chars=min_chars,
+        max_chars=max_chars,
     )
 
+    # Initialize CSV logger
+    if csv_log_path:
+        os.makedirs(os.path.dirname(csv_log_path), exist_ok=True)
+        if not os.path.exists(csv_log_path):
+            with open(csv_log_path, "w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["Timestamp", "Frame", "LicensePlate", "Confidence", "CharCount"])
+
+    logged_plates = set()
     current_view = initial_view
     paused = False
 
-    print("=== License Plate Detector Controls ===")
-    print(" [d] Detection View (Annotated Plates)")
+    print("=== End-to-End ANPR Pipeline Controls ===")
+    print(" [d] Detection View (Annotated stabilized plates)")
     print(" [g] 2x2 Multi-Stage Grid View")
     print(" [1] Original BGR View")
     print(" [2] Grayscale View")
     print(" [3] Gaussian Blurred View")
     print(" [4] Vertical Edges (Sobel-X) View")
+    print(" [s] Save Snapshot Frame to disk")
     print(" [SPACE] Pause / Resume")
     print(" [q] Quit")
-    print("=======================================")
+    print("==========================================")
 
-    window_name = "License Plate Detector"
+    window_name = "Real-Time License Plate Recognition"
     frame_count = 0
+    prev_time = time.time()
 
     try:
         while cap.isOpened():
+            t_start = time.time()
+
             if not paused:
                 ret, frame = cap.read()
                 if not ret:
                     print(f"\nEnd of video stream. Processed {frame_count} frames.")
                     break
                 frame_count += 1
+
+                # Full end-to-end processing
+                annotated_frame, detections = pipeline.process_frame(frame)
                 proc = preprocessor.process(frame)
-                candidates = plate_finder.find_possible_plates(frame)
+
+                # Log unique detected plates to CSV
+                for det in detections:
+                    plate_txt = det.stabilized_text
+                    if plate_txt and plate_txt not in logged_plates:
+                        logged_plates.add(plate_txt)
+                        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+                        print(f"[{ts}] Logged New Vehicle Plate: {plate_txt} (Conf: {det.confidence:.2f})")
+                        if csv_log_path:
+                            with open(csv_log_path, "a", newline="") as f:
+                                writer = csv.writer(f)
+                                writer.writerow([ts, frame_count, plate_txt, f"{det.confidence:.2f}", det.char_count])
+
+            # Compute real-time FPS
+            t_end = time.time()
+            fps_live = 1.0 / (t_end - t_start) if (t_end - t_start) > 0 else 30.0
 
             if current_view == "grid":
                 display_img = build_grid_view(proc, disp_w, disp_h)
@@ -168,26 +205,11 @@ def run_pipeline(
             elif current_view == "original":
                 display_img = create_annotated_tile(proc["original"], "Original Stream")
             else:
-                annotated = frame.copy()
-                for cand in candidates:
-                    cv2.drawContours(annotated, [cand["box"]], 0, (0, 255, 0), 3)
-                    rect = cand["rect"]
-                    w_b, h_b = rect[1]
-                    ratio = (max(w_b, h_b) / min(w_b, h_b)) if min(w_b, h_b) > 0 else 0
-                    label = f"Plate Candidate (r={ratio:.1f})"
-                    lx = max(10, int(rect[0][0] - max(w_b, h_b) / 2))
-                    ly = max(24, int(rect[0][1] - min(w_b, h_b) / 2 - 8))
-                    cv2.putText(
-                        annotated,
-                        label,
-                        (lx, ly),
-                        cv2.FONT_HERSHEY_SIMPLEX,
-                        0.6,
-                        (0, 255, 0),
-                        2,
-                        cv2.LINE_AA,
-                    )
-                display_img = create_annotated_tile(annotated, f"Detected Plates ({len(candidates)})")
+                display_img = annotated_frame.copy()
+                # Draw live status banner (top-left)
+                banner_txt = f"FPS: {fps_live:.1f} | Frame: {frame_count} | Plates: {len(detections)}"
+                cv2.rectangle(display_img, (10, 10), (320, 42), (20, 20, 20), -1)
+                cv2.putText(display_img, banner_txt, (18, 32), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 255, 255), 2)
 
             cv2.imshow(window_name, display_img)
 
@@ -200,6 +222,11 @@ def run_pipeline(
                 paused = not paused
                 status = "PAUSED" if paused else "RESUMED"
                 print(f"[{status}] Frame {frame_count}")
+            elif key == ord('s'):
+                snap_path = f"output/snapshot_frame_{frame_count}.jpg"
+                os.makedirs("output", exist_ok=True)
+                cv2.imwrite(snap_path, display_img)
+                print(f"Saved snapshot to: {snap_path}")
             elif key == ord('d'):
                 current_view = "detected"
             elif key == ord('g'):
@@ -221,13 +248,15 @@ def run_pipeline(
 def main():
     args = parse_args()
     run_pipeline(
-        video_path=args.video,
+        video_source=args.video,
         initial_view=args.view,
+        model_path=args.model,
+        use_tesseract=args.use_tesseract,
         min_area=args.min_area,
         max_area=args.max_area,
-        min_ratio=args.min_ratio,
-        max_ratio=args.max_ratio,
-        max_tilt=args.max_tilt,
+        min_chars=args.min_chars,
+        max_chars=args.max_chars,
+        csv_log_path=args.csv,
     )
 
 

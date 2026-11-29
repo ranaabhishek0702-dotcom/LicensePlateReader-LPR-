@@ -3,6 +3,7 @@
 from src.preprocessor import Preprocessor
 from src.plate_finder import PlateFinder
 from src.ocr import Recognizer, TesseractRecognizer, KerasCNNRecognizer
+from src.pipeline import ANPRPipeline, PlateDetection
 
 __all__ = [
     "Preprocessor",
@@ -10,4 +11,6 @@ __all__ = [
     "Recognizer",
     "TesseractRecognizer",
     "KerasCNNRecognizer",
+    "ANPRPipeline",
+    "PlateDetection",
 ]

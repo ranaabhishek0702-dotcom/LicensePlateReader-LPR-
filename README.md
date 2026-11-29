@@ -61,6 +61,7 @@ The pipeline processes input frames through sequential image processing stages:
 ├── src/                        # Core library
 │   ├── __init__.py
 │   ├── ocr.py                  # Abstract Recognizer interface & Tesseract / Keras backends
+│   ├── pipeline.py             # End-to-end ANPR pipeline with temporal tracking & majority voting
 │   ├── plate_finder.py         # Plate localization, cleaning, and character segmentation
 │   └── preprocessor.py         # Grayscale, Gaussian smoothing, and gradient operations
 └── data/                       # Input media (videos, sample frames)
@@ -92,21 +93,26 @@ pip install -r requirements.txt
 
 ## Usage
 
-### 1. Real-Time Video Processing
+### 1. Real-Time Video Processing & Recognition
 Run the live video pipeline on any recorded video file or stream:
 
 ```bash
 python3 main.py path/to/video.mp4
+
+# Custom options: specify CNN model and log unique detected plates to CSV
+python3 main.py path/to/video.mp4 --model models/char_cnn.keras --csv output/detections.csv
 ```
 
 #### Interactive Keyboard Controls:
 | Key | Action |
 | :---: | :--- |
+| `d` | Detected plates view with bounding boxes, text badges, and live FPS |
 | `g` | 2x2 multi-stage grid view (Original, Gray, Blur, Vertical Edges) |
 | `1` | Original BGR stream |
 | `2` | Grayscale stream |
 | `3` | Gaussian blurred stream |
 | `4` | Vertical edges (Sobel-X) stream |
+| `s` | Save current frame snapshot to `output/snapshot_frame_<N>.jpg` |
 | `SPACE` | Pause / resume playback |
 | `q` | Exit application |
 
