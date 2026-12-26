@@ -164,6 +164,44 @@ class TesseractRecognizer(Recognizer):
             return "?", 0.0
 
 
+def preprocess_char_patch(
+    char_img: Any,
+    target_size: Tuple[int, int] = (28, 28),
+) -> np.ndarray:
+    """
+    Transforms a raw character crop into a normalized NCHW/NHWC float32 tensor:
+      - Grayscale conversion
+      - Invert to white text on black background (MNIST-style polarity)
+      - Aspect-preserving square padding
+      - Resize to target_size (28, 28)
+      - Normalize pixel intensities to [0.0, 1.0]
+      - Expand dims to (1, H, W, 1)
+    """
+    if len(char_img.shape) == 3:
+        gray = cv2.cvtColor(char_img, cv2.COLOR_BGR2GRAY)
+    else:
+        gray = char_img.copy()
+
+    if np.mean(gray) > 127:
+        gray = cv2.bitwise_not(gray)
+
+    h, w = gray.shape
+    max_dim = max(h, w)
+    pad_top = (max_dim - h) // 2
+    pad_bottom = max_dim - h - pad_top
+    pad_left = (max_dim - w) // 2
+    pad_right = max_dim - w - pad_left
+
+    squared = cv2.copyMakeBorder(
+        gray, pad_top, pad_bottom, pad_left, pad_right, cv2.BORDER_CONSTANT, value=0
+    )
+
+    resized = cv2.resize(squared, target_size, interpolation=cv2.INTER_AREA)
+    tensor = resized.astype("float32") / 255.0
+    tensor = np.expand_dims(tensor, axis=(0, -1))
+    return tensor
+
+
 class KerasCNNRecognizer(Recognizer):
     """
     Backend B: Custom Convolutional Neural Network trained on alphanumeric glyphs (0-9, A-Z).
@@ -198,38 +236,9 @@ class KerasCNNRecognizer(Recognizer):
 
     def preprocess_patch(self, char_img: Any, target_size: Tuple[int, int] = (28, 28)) -> np.ndarray:
         """
-        Transforms raw character crop into a normalized tensor:
-          - Grayscale conversion
-          - Invert to white text on black background (standard MNIST format)
-          - Resize to target_size (28, 28)
-          - Normalize intensities to [0.0, 1.0]
-          - Expand dims to (1, 28, 28, 1)
+        Transforms raw character crop into a normalized tensor of shape (1, H, W, 1).
         """
-        if len(char_img.shape) == 3:
-            gray = cv2.cvtColor(char_img, cv2.COLOR_BGR2GRAY)
-        else:
-            gray = char_img.copy()
-
-        # Check background intensity: ensure white character strokes on black background
-        if np.mean(gray) > 127:
-            gray = cv2.bitwise_not(gray)
-
-        # Pad to square aspect ratio to avoid distortion during resize
-        h, w = gray.shape
-        max_dim = max(h, w)
-        pad_top = (max_dim - h) // 2
-        pad_bottom = max_dim - h - pad_top
-        pad_left = (max_dim - w) // 2
-        pad_right = max_dim - w - pad_left
-
-        squared = cv2.copyMakeBorder(
-            gray, pad_top, pad_bottom, pad_left, pad_right, cv2.BORDER_CONSTANT, value=0
-        )
-
-        resized = cv2.resize(squared, target_size, interpolation=cv2.INTER_AREA)
-        tensor = resized.astype("float32") / 255.0
-        tensor = np.expand_dims(tensor, axis=(0, -1))
-        return tensor
+        return preprocess_char_patch(char_img, target_size=target_size)
 
     def recognize_char(self, char_img: Any) -> Tuple[str, float]:
         if self.model is None:
@@ -246,6 +255,110 @@ class KerasCNNRecognizer(Recognizer):
         class_idx = int(np.argmax(preds))
         confidence = float(preds[class_idx])
 
+        if class_idx < len(self.labels):
+            return self.labels[class_idx], confidence
+        return "?", 0.0
+
+    def recognize_batch(self, char_images: List[Any]) -> List[Tuple[str, float]]:
+        """
+        Runs a single batched forward pass using model(batch, training=False),
+        avoiding per-patch Keras model.predict() dispatch overhead.
+        """
+        if self.model is None:
+            raise RuntimeError(
+                f"Keras model not loaded. Model file '{self.model_path}' was not found. "
+                "Train the model first using: python3 train.py"
+            )
+
+        valid_tensors = []
+        valid_indices = []
+        results: List[Tuple[str, float]] = [("", 0.0)] * len(char_images)
+
+        for idx, img in enumerate(char_images):
+            if img is not None and img.size > 0:
+                valid_tensors.append(self.preprocess_patch(img))
+                valid_indices.append(idx)
+
+        if not valid_tensors:
+            return results
+
+        batch = np.concatenate(valid_tensors, axis=0)
+        preds = self.model(batch, training=False).numpy()
+
+        for out_idx, pred in zip(valid_indices, preds):
+            class_idx = int(np.argmax(pred))
+            confidence = float(pred[class_idx])
+            ch = self.labels[class_idx] if class_idx < len(self.labels) else "?"
+            results[out_idx] = (ch, confidence)
+
+        return results
+
+
+class TFLiteCNNRecognizer(Recognizer):
+    """
+    Lightweight edge inference backend executing a converted TensorFlow Lite (.tflite)
+    character classifier model (FP32, FP16, or INT8 dynamic-range quantized).
+    """
+
+    def __init__(
+        self,
+        model_path: str = "output/models/char_cnn_int8.tflite",
+        labels: str = ALPHANUMERIC_CHARS,
+    ):
+        self.model_path = model_path
+        self.labels = labels
+        self.interpreter = None
+        self.input_details = None
+        self.output_details = None
+        self._load_model()
+
+    def _load_model(self):
+        if not os.path.exists(self.model_path):
+            return
+
+        try:
+            try:
+                from ai_edge_litert.interpreter import Interpreter
+            except ImportError:
+                import tensorflow as tf
+                Interpreter = tf.lite.Interpreter
+
+            self.interpreter = Interpreter(model_path=self.model_path)
+            self.interpreter.allocate_tensors()
+            self.input_details = self.interpreter.get_input_details()
+            self.output_details = self.interpreter.get_output_details()
+        except Exception as e:
+            print(f"Warning: Failed to load TFLite model from {self.model_path}: {e}", file=sys.stderr)
+            self.interpreter = None
+
+    @property
+    def is_available(self) -> bool:
+        return self.interpreter is not None
+
+    def preprocess_patch(self, char_img: Any, target_size: Tuple[int, int] = (28, 28)) -> np.ndarray:
+        return preprocess_char_patch(char_img, target_size=target_size)
+
+    def recognize_char(self, char_img: Any) -> Tuple[str, float]:
+        if self.interpreter is None or self.input_details is None or self.output_details is None:
+            raise RuntimeError(
+                f"TFLite model not loaded from '{self.model_path}'. "
+                "Export it first using: python3 export_tflite.py"
+            )
+
+        if char_img is None or char_img.size == 0:
+            return "", 0.0
+
+        tensor = self.preprocess_patch(char_img)
+        input_dtype = self.input_details[0]["dtype"]
+        if tensor.dtype != input_dtype:
+            tensor = tensor.astype(input_dtype)
+
+        self.interpreter.set_tensor(self.input_details[0]["index"], tensor)
+        self.interpreter.invoke()
+        preds = self.interpreter.get_tensor(self.output_details[0]["index"])[0]
+
+        class_idx = int(np.argmax(preds))
+        confidence = float(preds[class_idx])
         if class_idx < len(self.labels):
             return self.labels[class_idx], confidence
         return "?", 0.0

@@ -57,10 +57,12 @@ The pipeline processes input frames through sequential image processing stages:
 ├── debug_char_segmentation.py  # Character segmentation tool exporting individual letter patches
 ├── train.py                    # Training pipeline for custom Keras character classifier CNN
 ├── compare_ocr.py              # Side-by-side comparison between Tesseract and Keras CNN backends
+├── export_tflite.py            # Export Keras CNN to TFLite (FP32, FP16, dynamic-range INT8)
+├── benchmark.py                # Stage-by-stage latency profiler & OCR dispatch benchmark
 ├── requirements.txt            # Package dependencies
 ├── src/                        # Core library
 │   ├── __init__.py
-│   ├── ocr.py                  # Abstract Recognizer interface & Tesseract / Keras backends
+│   ├── ocr.py                  # Abstract Recognizer & Tesseract / Keras / TFLite backends
 │   ├── pipeline.py             # End-to-end ANPR pipeline with temporal tracking & majority voting
 │   ├── plate_finder.py         # Plate localization, cleaning, and character segmentation
 │   └── preprocessor.py         # Grayscale, Gaussian smoothing, and gradient operations
@@ -161,6 +163,35 @@ Run side-by-side recognition across Tesseract and the trained Keras CNN:
 ```bash
 python3 compare_ocr.py path/to/car.jpg
 ```
+
+### 5. Edge Model Export & Latency Benchmarking
+Export the trained Keras classifier to TensorFlow Lite (FP32, FP16, and dynamic-range INT8):
+
+```bash
+python3 export_tflite.py --model models/char_cnn.keras --output-dir output/models
+```
+
+Profile stage-by-stage latency across preprocessing, localization, segmentation, OCR inference, and temporal tracking:
+
+```bash
+# Profile default Keras CNN (batched forward pass) + compare all OCR modes
+python3 benchmark.py data/sample_car.jpg --iterations 30 --output-json output/benchmark.json
+
+# Profile an exported TFLite model end-to-end
+python3 benchmark.py data/sample_car.jpg --tflite output/models/char_cnn_fp16.tflite
+```
+
+Measured reference snapshot on `data/sample_car.jpg` (800x500, 9 segmented characters, CPU, 30 timed iterations after 5 warmup):
+
+| OCR Variant | Artifact Size | Match vs Keras | OCR Latency (9 chars) | End-to-End Throughput |
+| :--- | :---: | :---: | :---: | :---: |
+| Keras `model.predict` (sequential) | 5,046.1 KB | baseline | 144.62 ms | — |
+| Keras `__call__` (batched) | 5,046.1 KB | 100.0% | 4.07 ms | 146.1 FPS (6.84 ms/frame) |
+| TFLite FP32 (per-char) | 1,666.7 KB | 100.0% | 1.25 ms | — |
+| TFLite FP16 (per-char) | 838.2 KB | 100.0% | 1.16 ms | 260.4 FPS (3.84 ms/frame) |
+| TFLite INT8 dynamic range (per-char) | 426.0 KB | 88.9% | 0.61 ms | — |
+
+> **Note:** Dynamic-range INT8 quantization maximizes compression (11.8x) and reduces latency, but introduced a prediction flip on the test crop; validate on a labeled held-out dataset before deploying INT8.
 
 ---
 
