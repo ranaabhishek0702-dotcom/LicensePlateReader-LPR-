@@ -182,7 +182,10 @@ def preprocess_char_patch(
     else:
         gray = char_img.copy()
 
-    if np.mean(gray) > 127:
+    # Determine background polarity from border pixels rather than overall mean,
+    # because bold tightly cropped glyphs can cover >50% of the patch area.
+    border_pixels = np.concatenate([gray[0, :], gray[-1, :], gray[:, 0], gray[:, -1]])
+    if np.median(border_pixels) > 127:
         gray = cv2.bitwise_not(gray)
 
     h, w = gray.shape

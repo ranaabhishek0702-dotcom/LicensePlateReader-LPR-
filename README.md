@@ -181,17 +181,17 @@ python3 benchmark.py data/sample_car.jpg --iterations 30 --output-json output/be
 python3 benchmark.py data/sample_car.jpg --tflite output/models/char_cnn_fp16.tflite
 ```
 
-Measured reference snapshot on `data/sample_car.jpg` (800x500, 9 segmented characters, CPU, 30 timed iterations after 5 warmup):
+Measured reference snapshot on `data/sample_car.jpg` (800x500, 10 segmented characters, ground truth `DL01AB1234`, CPU, 30 timed iterations after 5 warmup):
 
-| OCR Variant | Artifact Size | Match vs Keras | OCR Latency (9 chars) | End-to-End Throughput |
+| OCR Variant | Artifact Size | Match vs Keras | OCR Latency (10 chars) | End-to-End Throughput |
 | :--- | :---: | :---: | :---: | :---: |
-| Keras `model.predict` (sequential) | 5,046.1 KB | baseline | 144.62 ms | — |
-| Keras `__call__` (batched) | 5,046.1 KB | 100.0% | 4.07 ms | 146.1 FPS (6.84 ms/frame) |
-| TFLite FP32 (per-char) | 1,666.7 KB | 100.0% | 1.25 ms | — |
-| TFLite FP16 (per-char) | 838.2 KB | 100.0% | 1.16 ms | 260.4 FPS (3.84 ms/frame) |
-| TFLite INT8 dynamic range (per-char) | 426.0 KB | 88.9% | 0.61 ms | — |
+| Keras `model.predict` (sequential) | 5,046.1 KB | baseline | 186.10 ms | — |
+| Keras `__call__` (batched) | 5,046.1 KB | 100.0% | 4.91 ms | 107.4 FPS (9.31 ms/frame) |
+| TFLite FP32 (per-char) | 1,666.7 KB | 100.0% | 1.47 ms | — |
+| TFLite FP16 (per-char) | 838.2 KB | 100.0% | 1.43 ms | 230.2 FPS (4.34 ms/frame) |
+| TFLite INT8 dynamic range (per-char) | 426.0 KB | 100.0% | 0.70 ms | 284.0 FPS (3.52 ms/frame) |
 
-> **Note:** Dynamic-range INT8 quantization maximizes compression (11.8x) and reduces latency, but introduced a prediction flip on the test crop; validate on a labeled held-out dataset before deploying INT8.
+> **Note:** Dynamic-range INT8 achieved 11.8x compression and 100.0% agreement (`max diff = 1.06e-03`) on the test image after fixing training/inference preprocessing alignment; always validate quantized models on a labeled held-out dataset before deploying.
 
 ---
 

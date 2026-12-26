@@ -65,7 +65,7 @@ def generate_synthetic_char_dataset(
 
             font = fonts[np.random.randint(0, len(fonts))]
             font_scale = np.random.uniform(1.1, 1.5)
-            thickness = np.random.randint(2, 4)
+            thickness = np.random.randint(2, 6)
 
             # Get text bounding size to center it
             (text_w, text_h), baseline = cv2.getTextSize(char, font, font_scale, thickness)
@@ -81,21 +81,15 @@ def generate_synthetic_char_dataset(
             canvas = cv2.warpAffine(canvas, rot_mat, (64, 64), borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
             # 3. Random morphological erosion or dilation to vary stroke width
-            if np.random.rand() > 0.5:
-                kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (2, 2))
-                if np.random.rand() > 0.5:
+            if np.random.rand() > 0.4:
+                ksize = np.random.choice([2, 3])
+                kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (ksize, ksize))
+                if np.random.rand() > 0.4:
                     canvas = cv2.dilate(canvas, kernel, iterations=1)
                 else:
                     canvas = cv2.erode(canvas, kernel, iterations=1)
 
-            # 4. Subtle Gaussian blur and sensor noise
-            if np.random.rand() > 0.5:
-                canvas = cv2.GaussianBlur(canvas, (3, 3), 0)
-
-            noise = np.random.normal(0, 5, canvas.shape).astype(np.int16)
-            canvas = np.clip(canvas.astype(np.int16) + noise, 0, 255).astype(np.uint8)
-
-            # 5. Crop tight bounding box and resize to canonical 28x28
+            # 4. Crop tight bounding box BEFORE adding noise (noise breaks findContours)
             contours, _ = cv2.findContours(canvas, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             if contours:
                 c = max(contours, key=cv2.contourArea)
@@ -103,7 +97,7 @@ def generate_synthetic_char_dataset(
                 if bw > 2 and bh > 2:
                     patch = canvas[by:by+bh, bx:bx+bw]
 
-                    # Square pad
+                    # Square pad to match inference preprocessing in src/ocr.py
                     max_dim = max(bw, bh)
                     pt = (max_dim - bh) // 2
                     pb = max_dim - bh - pt
@@ -115,6 +109,13 @@ def generate_synthetic_char_dataset(
                     final_glyph = cv2.resize(canvas, img_size, interpolation=cv2.INTER_AREA)
             else:
                 final_glyph = cv2.resize(canvas, img_size, interpolation=cv2.INTER_AREA)
+
+            # 5. Subtle Gaussian blur and sensor noise after cropping
+            if np.random.rand() > 0.5:
+                final_glyph = cv2.GaussianBlur(final_glyph, (3, 3), 0)
+
+            noise = np.random.normal(0, 5, final_glyph.shape).astype(np.int16)
+            final_glyph = np.clip(final_glyph.astype(np.int16) + noise, 0, 255).astype(np.uint8)
 
             X.append(final_glyph)
             y.append(label_idx)

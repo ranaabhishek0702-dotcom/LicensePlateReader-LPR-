@@ -273,7 +273,7 @@ class PlateFinder:
         min_chars: int = 4,
         max_chars: int = 12,
         char_min_aspect: float = 0.1,
-        char_max_aspect: float = 1.0,
+        char_max_aspect: float = 1.2,
         min_solidity: float = 0.15,
         min_height_ratio: float = 0.30,
         max_height_ratio: float = 0.95,
