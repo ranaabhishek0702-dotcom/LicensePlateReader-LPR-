@@ -355,10 +355,10 @@ class ANPRPipeline:
         ocr_calls = 0
         ocr_cache_hits = 0
 
-        # 1. Locate plate candidates
+        # 1. Locate plate candidates (auto-tile high-res still images when full frame misses)
         t_det_start = time.perf_counter()
         if self.detector is not None:
-            candidates = self.detector.find_possible_plates(frame)
+            candidates = self.detector.find_possible_plates(frame, auto_tile=not use_tracking)
         else:
             candidates = self.plate_finder.find_possible_plates(frame)
         det_ms = (time.perf_counter() - t_det_start) * 1000.0

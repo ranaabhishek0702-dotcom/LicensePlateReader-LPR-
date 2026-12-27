@@ -81,6 +81,7 @@ class YOLOPlateFinder:
         self.model = None
         self._ort_session = None
         self._ort_input_name = None
+        self.last_used_tiling = False
         self._load_model()
 
     def _load_model(self):
@@ -188,9 +189,77 @@ class YOLOPlateFinder:
             for (x1, y1, x2, y2), score in zip(xyxy_arr, conf_arr)
         ]
 
-    def find_possible_plates(self, img: Any) -> List[Dict[str, Any]]:
+    def _predict_single(self, img: np.ndarray) -> List[Tuple[int, int, int, int, float]]:
+        return (
+            self._predict_onnx(img) if self.backend == "onnx" else self._predict_pytorch(img)
+        )
+
+    def _predict_tiled(
+        self,
+        img: np.ndarray,
+        overlap: float = 0.25,
+    ) -> List[Tuple[int, int, int, int, float]]:
+        """
+        Runs overlapping tile inference (adaptive 2x2 up to 3x3 grid depending on
+        image size/aspect ratio) to catch small/distant license plates in high-res
+        photos that shrink too much when letterboxed straight to 640x640.
+        """
+        h, w = img.shape[:2]
+        # Target ~850px per tile (capped at 3 tiles per axis to keep latency bounded)
+        cols = max(1, min(3, int(np.ceil(w / 850.0))))
+        rows = max(1, min(3, int(np.ceil(h / 850.0))))
+        if cols == 1 and rows == 1:
+            return []
+
+        tile_w = int(round(w / (cols - (cols - 1) * overlap)))
+        tile_h = int(round(h / (rows - (rows - 1) * overlap)))
+        step_x = int(round(tile_w * (1.0 - overlap)))
+        step_y = int(round(tile_h * (1.0 - overlap)))
+
+        xs = [min(max(0, c * step_x), max(0, w - tile_w)) for c in range(cols)]
+        ys = [min(max(0, r * step_y), max(0, h - tile_h)) for r in range(rows)]
+        # Deduplicate tile origins while preserving order
+        xs = list(dict.fromkeys(xs))
+        ys = list(dict.fromkeys(ys))
+
+        all_boxes: List[List[float]] = []
+        all_scores: List[float] = []
+        for ty in ys:
+            for tx in xs:
+                tile = img[ty : ty + tile_h, tx : tx + tile_w]
+                if tile.size == 0:
+                    continue
+                for x1, y1, x2, y2, score in self._predict_single(tile):
+                    gx1 = max(0, min(w, x1 + tx))
+                    gy1 = max(0, min(h, y1 + ty))
+                    gx2 = max(0, min(w, x2 + tx))
+                    gy2 = max(0, min(h, y2 + ty))
+                    if gx2 > gx1 and gy2 > gy1:
+                        all_boxes.append([float(gx1), float(gy1), float(gx2 - gx1), float(gy2 - gy1)])
+                        all_scores.append(score)
+
+        if not all_boxes:
+            return []
+
+        indices = cv2.dnn.NMSBoxes(
+            all_boxes, all_scores, score_threshold=self.conf, nms_threshold=self.iou
+        )
+        if len(indices) == 0:
+            return []
+
+        merged = []
+        for idx in np.array(indices).flatten():
+            x, y, bw, bh = all_boxes[idx]
+            merged.append((int(round(x)), int(round(y)), int(round(x + bw)), int(round(y + bh)), float(all_scores[idx])))
+        return merged
+
+    def find_possible_plates(self, img: Any, auto_tile: bool = False) -> List[Dict[str, Any]]:
         """
         Detects license plate bounding boxes in a BGR image.
+
+        When `auto_tile=True` and a high-resolution image (max side > 850px)
+        yields zero full-frame detections, automatically retries with
+        overlapping tiles + NMS to catch small or distant plates.
 
         Returns a list of candidate dicts matching PlateFinder:
           - 'contour': 4-point contour array of shape (4, 1, 2)
@@ -206,9 +275,12 @@ class YOLOPlateFinder:
         if cv2 is None or np is None or img is None or img.size == 0:
             return []
 
-        raw_boxes = (
-            self._predict_onnx(img) if self.backend == "onnx" else self._predict_pytorch(img)
-        )
+        self.last_used_tiling = False
+        raw_boxes = self._predict_single(img)
+
+        if auto_tile and not raw_boxes and max(img.shape[:2]) > 850:
+            raw_boxes = self._predict_tiled(img)
+            self.last_used_tiling = True
 
         candidates: List[Dict[str, Any]] = []
         for ix1, iy1, ix2, iy2, score in raw_boxes:

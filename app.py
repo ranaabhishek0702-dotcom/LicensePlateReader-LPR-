@@ -42,8 +42,48 @@ CROPS_DIR = MEDIA_DIR / "crops"
 DB_PATH = OUTPUT_DIR / "detections.db"
 BENCHMARK_PATH = OUTPUT_DIR / "benchmark_summary.json"
 
+MEDIA_TTL_SECONDS = 3600  # auto-delete cached annotated media older than 1 hour
+MAX_MEDIA_FILES = 200     # hard cap across output/web_media/ + crops/
+
 for d in (OUTPUT_DIR, MEDIA_DIR, CROPS_DIR):
     d.mkdir(parents=True, exist_ok=True)
+
+
+def cleanup_old_media(ttl_seconds: int = MEDIA_TTL_SECONDS, max_files: int = MAX_MEDIA_FILES) -> int:
+    """Prunes stale or excess files from output/web_media/ so disk never fills up."""
+    now = time.time()
+    files = []
+    for folder in (MEDIA_DIR, CROPS_DIR):
+        if not folder.exists():
+            continue
+        for p in folder.iterdir():
+            if p.is_file():
+                try:
+                    files.append((p.stat().st_mtime, p))
+                except OSError:
+                    pass
+
+    removed = 0
+    remaining = []
+    for mtime, p in files:
+        if ttl_seconds > 0 and (now - mtime) > ttl_seconds:
+            try:
+                p.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                remaining.append((mtime, p))
+        else:
+            remaining.append((mtime, p))
+
+    if max_files >= 0 and len(remaining) > max_files:
+        remaining.sort(key=lambda x: x[0])  # oldest first
+        for _, p in remaining[: len(remaining) - max_files]:
+            try:
+                p.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+    return removed
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +206,7 @@ def get_pipeline() -> ANPRPipeline:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    cleanup_old_media()
     # Warm up ONNX detector on startup so first user request is fast
     pipe = get_pipeline()
     dummy = np.zeros((480, 640, 3), dtype=np.uint8)
@@ -223,9 +264,12 @@ def _run_image_inference(
     source_name: str,
     require_valid: bool = False,
     conf: Optional[float] = None,
+    save_history: bool = True,
 ) -> Dict[str, Any]:
+    cleanup_old_media()
     pipe = get_pipeline()
     h, w = img.shape[:2]
+    used_tiling = False
     with _pipe_lock:
         orig_req = pipe.require_valid_plate
         orig_conf = pipe.detector.conf if pipe.detector is not None else 0.40
@@ -235,6 +279,7 @@ def _run_image_inference(
         try:
             annotated, dets = pipe.process_frame(img, use_tracking=False)
             metrics = pipe.last_metrics
+            used_tiling = bool(getattr(pipe.detector, "last_used_tiling", False))
         finally:
             pipe.require_valid_plate = orig_req
             if pipe.detector is not None:
@@ -247,7 +292,7 @@ def _run_image_inference(
     for i, d in enumerate(dets):
         crop_url = _save_crop(img, d.box, f"img_{i}")
         plate_text = d.cleaned_text or d.raw_text
-        if plate_text:
+        if save_history and plate_text:
             insert_detection(
                 source=source_name,
                 plate_text=plate_text,
@@ -269,11 +314,22 @@ def _run_image_inference(
             "crop_url": crop_url,
         })
 
+    hint = ""
+    if not out_dets:
+        hint = (
+            "No plate detected (even after high-res tiled scan). Ensure a direct, unobstructed "
+            "view (no mesh screen/glare), closer framing, or try lowering the confidence slider."
+            if used_tiling
+            else "No plate detected. Ensure a clear, unobstructed view of the plate or try lowering confidence."
+        )
+
     return {
         "source_name": source_name,
         "annotated_url": f"/media/{ann_name}",
         "width": w,
         "height": h,
+        "used_tiling": used_tiling,
+        "hint": hint,
         "metrics": {
             "det_ms": round(metrics.det_ms, 2),
             "ocr_ms": round(metrics.ocr_ms, 2),
@@ -443,10 +499,17 @@ async def detect_image(
     file: UploadFile = File(...),
     require_valid: bool = Form(False),
     conf: Optional[float] = Form(None),
+    save_history: bool = Form(True),
 ):
     data = await file.read()
     img = _decode_image_bytes(data)
-    return _run_image_inference(img, file.filename or "upload.jpg", require_valid=require_valid, conf=conf)
+    return _run_image_inference(
+        img,
+        file.filename or "upload.jpg",
+        require_valid=require_valid,
+        conf=conf,
+        save_history=save_history,
+    )
 
 
 @app.post("/api/detect/sample")
@@ -580,7 +643,8 @@ def clear_detections():
         deleted = cur.rowcount
         conn.commit()
         conn.close()
-    return {"deleted": deleted}
+    media_removed = cleanup_old_media(ttl_seconds=0, max_files=0)
+    return {"deleted": deleted, "media_removed": media_removed}
 
 
 @app.websocket("/api/ws/live")

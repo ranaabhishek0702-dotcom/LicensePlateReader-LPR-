@@ -2338,7 +2338,12 @@
         const list = $("imgPlatesList");
 
         if (dets.length === 0) {
-          list.innerHTML = `<div class="empty-state"><span>No matching plates detected. Try lowering the confidence slider or disabling <strong>Verified only</strong>.</span></div>`;
+          const empty = document.createElement("div");
+          empty.className = "empty-state";
+          const span = document.createElement("span");
+          span.textContent = data.hint || "No matching plates detected. Try lowering the confidence slider or disabling Verified only.";
+          empty.appendChild(span);
+          list.replaceChildren(empty);
           return;
         }
 
