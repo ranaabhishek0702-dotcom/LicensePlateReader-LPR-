@@ -10,16 +10,26 @@ Powered by a custom-trained **YOLOv8n (ONNX Runtime)** detector + optimized **Ra
 ![YOLOv8](https://img.shields.io/badge/Detector-YOLOv8n%20mAP%4050%2099.0%25-10B981)
 ![FastAPI](https://img.shields.io/badge/API-FastAPI%20%2B%20WebSocket-009688?logo=fastapi&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)
-![Tests](https://img.shields.io/badge/Tests-29%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/Tests-31%20passing-brightgreen)
 ![License](https://img.shields.io/badge/License-MIT-blue)
 
-[Quick Start](#quick-start) · [Use the Model in Python](#use-the-model-in-python) · [Model Card](#model-card) · [Benchmarks](#benchmarks) · [API Reference](#api-reference) · [Training](#reproduce-training)
+[Demo](#demo) · [Quick Start](#quick-start) · [Use the Model in Python](#use-the-model-in-python) · [Model Card](#model-card) · [Benchmarks](#benchmarks) · [API Reference](#api-reference)
 
 </div>
 
 ---
 
 > **Zero PyTorch / TensorFlow required at runtime.** Runs natively via ONNX Runtime on **Apple Silicon (CoreML)**, **NVIDIA GPUs (CUDA)**, and **CPU** across macOS, Linux, Windows, cloud containers, and Raspberry Pi.
+
+## Demo
+
+<p align="center">
+  <img src="docs/assets/demo.gif" width="88%" alt="PlateSight IN tracking an angled 2-line Indian scooter plate in Hyderabad traffic" />
+  <br />
+  <sub>Tracking an angled 2-line scooter plate in real traffic: occluded amber read (<code>MH49BE55</code>) upgrades to verified emerald (<code>MH49BE5557</code>, 93%, cache hit).</sub>
+  <br /><br />
+  <a href="docs/assets/lpr_demo.mp4"><strong>▶ Watch Full 62s HD Demo Video (1280×720 MP4, 2.4 MB)</strong></a>
+</p>
 
 ## Visual Comparison (Classical OpenCV vs. YOLOv8n ONNX + RapidOCR)
 
@@ -34,14 +44,16 @@ Right: trained `plate_detector_yolo.onnx` + RapidOCR + Indian syntax validator (
 
 Evaluated on strictly held-out, zero-leakage test splits (verified 0 MD5 and 0 source-image overlap across `train` / `valid` / `test`).
 
-### Stage 1 — Plate Detection (`169 unseen test images · 171 plates`)
+### Stage 1 — Plate Detection (`169 unseen test images · 171 plates`, CPU-only ORT `threads=4`)
 
-| Detector | Precision (IoU ≥ 0.5) | Recall (IoU ≥ 0.5) | F1 Score | Mean Best IoU |
-| :--- | :---: | :---: | :---: | :---: |
-| Classical OpenCV (`PlateFinder`) | 0.203 | 0.468 | 0.283 | 0.380 |
-| **YOLOv8n (`plate_detector_yolo.onnx`)** | **0.983** *(Ultralytics: **0.994**)* | **0.994** *(170 / 171)* | **0.988** | **0.852** |
+| Detector Variant | Size | TP/FP/FN | P | R | F1 | AP@0.50 | Mean IoU | CPU p50 / p95 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Classical OpenCV (`PlateFinder`) | — | 80/314/91 | 0.203 | 0.468 | 0.283 | — | 0.380 | — |
+| YOLOv8n FP32 ONNX | 12.18 MiB | 170/3/1 | 0.983 | 0.994 | 0.988 | 0.994 | 0.852 | 33.0 / 34.4 ms |
+| YOLOv8n INT8 Dynamic | **3.32 MiB** | 170/2/1 | **0.988** | **0.994** | **0.991** | **0.994** | **0.859** | 22.1 / 23.9 ms |
+| **YOLOv8n INT8 Static QDQ** *(FP32 head)* | **3.48 MiB** | **170/2/1** | **0.988** | **0.994** | **0.991** | **0.994** | 0.847 | **14.3 / 15.0 ms** |
 
-*Ultralytics test evaluation: **mAP@0.50 = `0.990`** · **mAP@0.50:0.95 = `0.721`**.*
+*Ultralytics FP32 test evaluation: **mAP@0.50 = `0.990`** · **mAP@0.50:0.95 = `0.721`**.*
 
 <p align="center">
   <img src="docs/assets/test_predictions.jpg" width="48%" alt="Held-out test set predictions" />
@@ -67,7 +79,9 @@ Pretrained weights are included directly in [`models/`](models/):
 
 | Artifact | Size | Format | Purpose |
 | :--- | :---: | :---: | :--- |
-| [`models/plate_detector_yolo.onnx`](models/plate_detector_yolo.onnx) | 12 MB | ONNX (`opset=12`, simplified) | **Recommended** cross-platform detector (CoreML / CUDA / CPU) |
+| [`models/plate_detector_yolo_int8_static.onnx`](models/plate_detector_yolo_int8_static.onnx) | **3.48 MiB** | ONNX INT8 QDQ (`opset=13`) | **Fastest CPU** detector (`14.3 ms` p50, FP32 box-decode head) |
+| [`models/plate_detector_yolo_int8_dyn.onnx`](models/plate_detector_yolo_int8_dyn.onnx) | **3.32 MiB** | ONNX INT8 Dynamic | Smallest weights (`0.859` Mean IoU, `22.1 ms` p50) |
+| [`models/plate_detector_yolo.onnx`](models/plate_detector_yolo.onnx) | 12.18 MiB | ONNX FP32 (`opset=12`) | Default cross-platform detector (CoreML / CUDA / CPU) |
 | [`models/plate_detector_yolo.pt`](models/plate_detector_yolo.pt) | 6.2 MB | PyTorch / Ultralytics | Source weights for fine-tuning, evaluation, or re-export |
 | [`models/char_cnn.keras`](models/char_cnn.keras) | 4.9 MB | Keras 3 (legacy) | Optional synthetic-font 36-class character CNN |
 
@@ -220,13 +234,19 @@ Interactive OpenAPI docs are available automatically at **http://127.0.0.1:8000/
 
 ---
 
-## Reproduce Training & Tests
+## Reproduce Training, Quantization & Tests
 
 ```bash
-# 1. Run automated test suite (29 unit + pipeline + API tests)
+# 1. Run automated test suite (31 unit + pipeline + API tests)
 pytest -v
 
-# 2. Train YOLOv8 / YOLO11 detector (requires ultralytics & torch)
+# 2. Export Dynamic & Static QDQ INT8 ONNX models (< 3.5 MiB)
+python3 quantize_detector.py --calib-count 200
+
+# 3. Run strict CPU-only benchmark & failure classifier
+python3 eval_harness.py --conf 0.40 --threads 4
+
+# 4. Train YOLOv8 / YOLO11 detector (requires ultralytics & torch)
 pip install ultralytics torch
 python3 train_detector.py \
   --data path/to/data.yaml \
@@ -282,3 +302,4 @@ python3 -c "from ultralytics import YOLO; YOLO('models/plate_detector_yolo.pt').
 - Plate detection dataset: [Indian Number Plate v3](https://universe.roboflow.com/quobotic/indian-number-plate/dataset/3) (CC BY 4.0).
 - OCR engine: [RapidOCR](https://github.com/RapidAI/RapidOCR) (Apache 2.0, ONNX Runtime).
 - Detector architecture: [Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics).
+- Demo traffic footage: *"Traffic in Hyderabad"*, Oleg Yunakov, Wikimedia Commons (CC BY-SA 4.0).
