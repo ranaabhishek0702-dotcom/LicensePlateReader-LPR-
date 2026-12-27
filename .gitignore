@@ -38,6 +38,12 @@ data/*.avi
 data/*.mov
 data/*.jpg
 data/*.png
+data/raw/
+data/indian_plate_yolo/
+data/indian_plate_yolo_clean/
+data/indian_plate_ocr/
+models/pretrained/
 !data/.gitkeep
+!data/sample_car.jpg
 output/
 

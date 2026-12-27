@@ -1,50 +1,243 @@
-# Real-Time Automatic Number Plate Recognition (ANPR)
+<div align="center">
 
-A modular, real-time Computer Vision system for vehicle license plate detection and character recognition built with Python and OpenCV.
+# PlateSight IN — Indian Automatic Number Plate Recognition
+
+**Cross-platform, end-to-end Indian ANPR for all vehicle types** — cars, SUVs, bikes, scooters, autos, buses, and trucks (1-line & 2-line plates).  
+Powered by a custom-trained **YOLOv8n (ONNX Runtime)** detector + optimized **RapidOCR** + **minimum-edit Indian plate syntax validator** + **FastAPI Web Console**.
+
+![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-CoreML%20%7C%20CUDA%20%7C%20CPU-005CED?logo=onnx&logoColor=white)
+![YOLOv8](https://img.shields.io/badge/Detector-YOLOv8n%20mAP%4050%2099.0%25-10B981)
+![FastAPI](https://img.shields.io/badge/API-FastAPI%20%2B%20WebSocket-009688?logo=fastapi&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)
+![Tests](https://img.shields.io/badge/Tests-29%20passing-brightgreen)
+![License](https://img.shields.io/badge/License-MIT-blue)
+
+[Quick Start](#quick-start) · [Use the Model in Python](#use-the-model-in-python) · [Model Card](#model-card) · [Benchmarks](#benchmarks) · [API Reference](#api-reference) · [Training](#reproduce-training)
+
+</div>
 
 ---
 
-## Overview
+> **Zero PyTorch / TensorFlow required at runtime.** Runs natively via ONNX Runtime on **Apple Silicon (CoreML)**, **NVIDIA GPUs (CUDA)**, and **CPU** across macOS, Linux, Windows, cloud containers, and Raspberry Pi.
 
-This repository provides an end-to-end Automatic Number Plate Recognition (ANPR / ALPR) pipeline. It combines classical image processing (spatial gradient analysis, dynamic thresholding, and morphological operations) with geometric contour validation to isolate vehicle license plates from real-time video streams and still images.
+## Visual Comparison (Classical OpenCV vs. YOLOv8n ONNX + RapidOCR)
+
+Left: legacy Sobel-X + Otsu contour rules (`PlateFinder`).  
+Right: trained `plate_detector_yolo.onnx` + RapidOCR + Indian syntax validator (green = verified Indian plate syntax, amber = raw/unverified read).
+
+![Classical OpenCV vs YOLOv8n ONNX + RapidOCR comparison](docs/assets/comparison_grid.jpg)
 
 ---
 
-## System Architecture
+## Benchmarks
 
-The pipeline processes input frames through sequential image processing stages:
+Evaluated on strictly held-out, zero-leakage test splits (verified 0 MD5 and 0 source-image overlap across `train` / `valid` / `test`).
+
+### Stage 1 — Plate Detection (`169 unseen test images · 171 plates`)
+
+| Detector | Precision (IoU ≥ 0.5) | Recall (IoU ≥ 0.5) | F1 Score | Mean Best IoU |
+| :--- | :---: | :---: | :---: | :---: |
+| Classical OpenCV (`PlateFinder`) | 0.203 | 0.468 | 0.283 | 0.380 |
+| **YOLOv8n (`plate_detector_yolo.onnx`)** | **0.983** *(Ultralytics: **0.994**)* | **0.994** *(170 / 171)* | **0.988** | **0.852** |
+
+*Ultralytics test evaluation: **mAP@0.50 = `0.990`** · **mAP@0.50:0.95 = `0.721`**.*
+
+<p align="center">
+  <img src="docs/assets/test_predictions.jpg" width="48%" alt="Held-out test set predictions" />
+  <img src="docs/assets/pr_curve.svg" width="48%" alt="Precision-Recall curve" />
+</p>
+
+### Stage 2 — Indian Plate OCR + Syntax Validator (`254 real labeled crops`)
+
+| OCR Pipeline | Exact Match (Raw) | Exact Match (+Validator) | Char Error Rate (CER) | Valid Indian Syntax | Median Latency (CPU) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| V1 Baseline RapidOCR | 49.6% (126/254) | 52.4% (133/254) | 12.76% | 78.7% | 281.9 ms |
+| **V4 Optimized** *(fast `recOnly` + pad + dedup + min-edit validator)* | **70.9% (180/254)** | **71.7% (182/254)** | **6.79% (93.2% char acc)** | **83.1%** | **12.3 ms (22.9× faster)** |
+
+### End-to-End Real Traffic Video (`720p · 30 FPS Delhi traffic`)
+- **Throughput:** `7.1 – 8.2 FPS` end-to-end with per-track OCR caching (`reocr_interval=8`, `frame_skip=2`) on Apple M3 (CoreML).
+- **Single-image API latency:** `52.6 ms` total (`27.9 ms` det + `10.6 ms` OCR) on `data/sample_car.jpg` → **`DL01AB1234`**.
+
+---
+
+## Model Card
+
+Pretrained weights are included directly in [`models/`](models/):
+
+| Artifact | Size | Format | Purpose |
+| :--- | :---: | :---: | :--- |
+| [`models/plate_detector_yolo.onnx`](models/plate_detector_yolo.onnx) | 12 MB | ONNX (`opset=12`, simplified) | **Recommended** cross-platform detector (CoreML / CUDA / CPU) |
+| [`models/plate_detector_yolo.pt`](models/plate_detector_yolo.pt) | 6.2 MB | PyTorch / Ultralytics | Source weights for fine-tuning, evaluation, or re-export |
+| [`models/char_cnn.keras`](models/char_cnn.keras) | 4.9 MB | Keras 3 (legacy) | Optional synthetic-font 36-class character CNN |
+
+### `plate_detector_yolo.onnx` Specification
+- **Architecture:** YOLOv8n (`3.13M` params, `8.6 GFLOPs`, 1 class: `IndianNumberPlate`)
+- **Input tensor:** `images` — `float32`, shape `[1, 3, 640, 640]` (RGB, letterboxed, normalized `[0.0, 1.0]`)
+- **Output tensor:** `output0` — `float32`, shape `[1, 5, 8400]` (`cx, cy, w, h, score` per anchor; apply NMS)
+- **Training setup:** `30` epochs (best at epoch `27`), `AdamW` (`lr0=0.001`, `lrf=0.01`, cosine LR), `batch=4`, `imgsz=640`, `fliplr=0.0` (source train split already contained flips), `degrees=10.0`, `perspective=0.0005`, HSV jitter, `close_mosaic=8`
+- **Dataset:** Cleaned [Roboflow `indian-number-plate` v3](https://universe.roboflow.com/quobotic/indian-number-plate/dataset/3) (CC BY 4.0) — recovered **275 polygon annotations** normally skipped by YOLOv8 detect training and excluded 1 unannotated validation image (`train`: `2,069` imgs / `2,084` boxes · `val`: `335` imgs / `339` boxes · `test`: `169` imgs / `171` boxes)
+- **Coverage:** White private, yellow commercial, green EV, red temp, and black rental Indian plates across cars, SUVs, bikes, scooters, autos, buses, and trucks (1-line & 2-line)
+
+<p align="center">
+  <img src="docs/assets/training_curves.svg" width="90%" alt="YOLOv8n training loss and mAP curves" />
+</p>
+
+---
+
+## Quick Start
+
+### 1. Run the Web Console (Recommended)
+```bash
+git clone https://github.com/ranaabhishek0702-dotcom/LicensePlateReader-LPR-.git
+cd LicensePlateReader-LPR-
+
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+
+uvicorn app:app --host 127.0.0.1 --port 8000
+```
+Open **http://127.0.0.1:8000**:
+- **Image Inspector** — drag & drop photos, view HSRP-styled plate badges, crop thumbnails, `RAW → CORR` diffs, and split `det ms / ocr ms` latency bars.
+- **Video Analyzer** — upload `.mp4`/`.mov`/`.avi` or click **Demo: Delhi Traffic Clip** to inspect the annotated video, FPS, OCR cache hit rate, and deduplicated plates table.
+- **Live Webcam** — real-time browser camera streaming over WebSocket (`/api/ws/live`) with track IDs and newly spotted plate feed.
+- **Benchmarks & Log** — live `/api/metrics` charts + searchable SQLite detection history with CSV export.
+
+### 2. Run with Docker
+```bash
+docker compose up --build
+# Open http://localhost:8000
+```
+
+### 3. CLI & Side-by-Side Demo
+```bash
+# Side-by-side comparison: Classical OpenCV vs YOLOv8n (ONNX) + RapidOCR
+python3 demo.py --count 6 --open
+python3 demo.py path/to/your_car.jpg --open
+
+# Live webcam or video file (use --save-video for headless MP4 export)
+python3 main.py 0 --require-valid-plate
+python3 main.py path/to/traffic.mp4 --frame-skip 2 --save-video output/annotated.mp4
+
+# Legacy classical-only fallback
+python3 main.py path/to/traffic.mp4 --detector classical --ocr cnn
+```
+
+---
+
+## Use the Model in Python
+
+### Option A — Full End-to-End Pipeline (Detector + OCR + Indian Validator)
+```python
+import cv2
+from src.pipeline import ANPRPipeline
+
+pipe = ANPRPipeline(
+    detector_path="models/plate_detector_yolo.onnx",  # auto-uses CoreML / CUDA / CPU
+    ocr_backend="auto",                               # RapidOCR (1-line & 2-line)
+    detector_conf=0.40,
+)
+
+frame = cv2.imread("path/to/vehicle.jpg")
+annotated, detections = pipe.process_frame(frame, use_tracking=False)
+
+for d in detections:
+    print(f"{d.cleaned_text} | valid={d.is_valid_plate} | 2-line={d.is_multiline} | "
+          f"ocr={d.confidence:.2f} | det={d.detector_conf:.2f}")
+```
+
+### Option B — Plate Detector Only (ONNX Runtime)
+```python
+import cv2
+from src.yolo_plate_finder import YOLOPlateFinder
+
+detector = YOLOPlateFinder("models/plate_detector_yolo.onnx", conf=0.40)
+plates = detector.find_possible_plates(cv2.imread("path/to/vehicle.jpg"))
+
+for p in plates:
+    print(p["box"].tolist(), f"conf={p['confidence']:.2f}")
+```
+
+### Option C — Indian Plate Validator Standalone
+```python
+from src.indian_plate_ocr import validate_and_correct_indian_plate
+
+print(validate_and_correct_indian_plate("INDMHD3BS7778"))  # ('MH03BS7778', True)
+print(validate_and_correct_indian_plate("22BH1234AA"))     # ('22BH1234AA', True)
+print(validate_and_correct_indian_plate("DL8CX4850"))      # ('DL8CX4850', True)
+```
+
+---
+
+## Architecture
 
 ```
-[ Input Frame (BGR) ]
-          │
-          ▼
-[ 1. Grayscale & Noise Reduction ]  --> cv2.cvtColor, cv2.GaussianBlur (7x7)
-          │
-          ▼
-[ 2. Vertical Edge Extraction ]    --> Sobel-X operator (dx=1, dy=0)
-          │
-          ▼
-[ 3. Dynamic Binarization ]        --> Otsu's Thresholding
-          │
-          ▼
-[ 4. Morphological Consolidation ] --> Morphological Closing (22x3 rectangular kernel)
-          │
-          ▼
-[ 5. Contour Extraction ]          --> cv2.findContours (RETR_EXTERNAL)
-          │
-          ▼
-[ 6. Geometric Validation ]        --> cv2.minAreaRect (Area, Aspect Ratio, Tilt Filter)
-          │
-          ▼
-[ 7. Candidate Plate Extraction ]  --> Normalized Plate ROI for Character Segmentation
+Input (Image / Video / Live Webcam)
+  │
+  ▼
+[Stage 1] YOLOv8n Plate Detector (ONNX Runtime · CoreML / CUDA / CPU)
+  │        (optional legacy fallback: classical Sobel-X + Otsu PlateFinder)
+  ▼
+[Stage 2] RapidOCR Whole-Plate Reader
+  │        • Fast path: direct recOnly (~12 ms) for 1-line horizontal plates
+  │        • Padded DBNet + box dedup + 2D row ordering for 2-line & tilted plates
+  │        • CLAHE contrast fallback for dark / glare / low-contrast crops
+  ▼
+[Stage 3] Indian Plate Syntax Validator (all state/UT codes · BH-series · min-edit fixes)
+  │
+  ▼
+[Stage 4] TemporalStabilizer (confidence-weighted voting · per-track OCR cache)
+  │
+  ▼
+Outputs: Annotated media · HSRP Web Console · SQLite Log · CSV Export · WebSocket
 ```
 
-### Key Technical Decisions
-- **Vertical Edge Isolation (Sobel-X):** Exploits the dense vertical character strokes on vehicle plates while suppressing horizontal vehicle lines (bumpers, grilles, hood lines).
-- **Signed 16-Bit Derivative Space (`CV_16S`):** Preserves negative spatial gradients (dark-to-bright and bright-to-dark transitions) prior to absolute scaling.
-- **Otsu's Thresholding:** Dynamically computes optimal binarization thresholds based on the image histogram to handle changing lighting and shadow conditions.
-- **Asymmetric Morphological Closing ($22 \times 3$):** Fuses adjacent character strokes horizontally into a single cohesive rectangular bounding contour without bleeding into adjacent bumper structures.
-- **Rotated Minimum Area Bounding (`minAreaRect`):** Computes accurate dimensions and orientation angles, rejecting false positives based on aspect ratio, surface area, and tilt limits.
+### Key Engineering Decisions
+- **22.9× faster OCR (`281.9 ms → 12.3 ms` median):** skips text detection (`use_det=False`) when a 1-line crop reads cleanly as a valid Indian plate at ≥ 0.90 confidence; falls back to padded DBNet otherwise.
+- **White border padding + overlapping-box deduplication:** prevents DBNet from clipping tight plate edges or duplicating characters (e.g., `MH01DT191917 → MH01DT1917`).
+- **Strict 2D row clustering (`0.45 × min_h`):** keeps stacked 2-line bike/auto/truck plates cleanly ordered top-to-bottom, left-to-right (e.g., `TN42R / 2697 → TN42R2697`).
+- **Minimum-edit syntax validator:** ranks candidate layouts by character edit count so already-valid single-digit Delhi plates (`DL8CX4850`) are never corrupted into `DL80X4850`.
+- **Per-track OCR caching:** reuses high-confidence valid plate reads for `reocr_interval=8` frames, boosting real-time video throughput without hurting accuracy.
+
+---
+
+## API Reference
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/api/health` | Active detector backend, ONNX execution provider, OCR engine, cache status |
+| `POST` | `/api/detect/image` | Multipart image upload → annotated URL, plate crops, timing breakdown |
+| `POST` | `/api/detect/sample` | Run inference on `sample_car` or a random held-out test image |
+| `POST` | `/api/detect/video` | Multipart video upload → annotated MP4, FPS, cache hit rate, unique plates |
+| `POST` | `/api/detect/video/sample` | Run video pipeline on the demo Delhi traffic clip |
+| `WS` | `/api/ws/live` | Real-time webcam frame stream returning boxes, tracks, and telemetry |
+| `GET` | `/api/metrics` | Real detection & OCR benchmark metrics + dataset sizes |
+| `GET` | `/api/detections` | Searchable SQLite history (`?q=&valid_only=`) |
+| `GET` | `/api/detections/export.csv` | Download logged detections as CSV |
+| `DELETE` | `/api/detections` | Clear detection history |
+
+Interactive OpenAPI docs are available automatically at **http://127.0.0.1:8000/docs**.
+
+---
+
+## Reproduce Training & Tests
+
+```bash
+# 1. Run automated test suite (29 unit + pipeline + API tests)
+pytest -v
+
+# 2. Train YOLOv8 / YOLO11 detector (requires ultralytics & torch)
+pip install ultralytics torch
+python3 train_detector.py \
+  --data path/to/data.yaml \
+  --weights models/pretrained/yolov8n.pt \
+  --epochs 30 --batch 4 --workers 0 --imgsz 640 \
+  --fliplr 0.0 --degrees 10.0 --perspective 0.0005 --close-mosaic 8 \
+  --copy-best-to models/plate_detector_yolo.pt
+
+# 3. Export best.pt -> simplified ONNX
+python3 -c "from ultralytics import YOLO; YOLO('models/plate_detector_yolo.pt').export(format='onnx', imgsz=640, simplify=True, opset=12)"
+```
 
 ---
 
@@ -52,163 +245,40 @@ The pipeline processes input frames through sequential image processing stages:
 
 ```
 .
-├── main.py                     # Real-time video stream runner & multi-view visualizer
-├── debug_plate_finder.py       # Diagnostics tool exporting intermediate plate localization stages
-├── debug_char_segmentation.py  # Character segmentation tool exporting individual letter patches
-├── train.py                    # Training pipeline for custom Keras character classifier CNN
-├── compare_ocr.py              # Side-by-side comparison between Tesseract and Keras CNN backends
-├── export_tflite.py            # Export Keras CNN to TFLite (FP32, FP16, dynamic-range INT8)
-├── benchmark.py                # Stage-by-stage latency profiler & OCR dispatch benchmark
-├── requirements.txt            # Package dependencies
-├── src/                        # Core library
-│   ├── __init__.py
-│   ├── ocr.py                  # Abstract Recognizer & Tesseract / Keras / TFLite backends
-│   ├── pipeline.py             # End-to-end ANPR pipeline with temporal tracking & majority voting
-│   ├── plate_finder.py         # Plate localization, cleaning, and character segmentation
-│   └── preprocessor.py         # Grayscale, Gaussian smoothing, and gradient operations
-└── data/                       # Input media (videos, sample frames)
+├── app.py                         # FastAPI backend (REST + WebSocket + SQLite log)
+├── web/index.html                 # PlateSight IN web dashboard (zero build step)
+├── demo.py                        # Side-by-side Classical vs ONNX YOLOv8 + RapidOCR demo
+├── main.py                        # CLI real-time video/webcam runner + CSV logger
+├── train_detector.py              # YOLOv8 / YOLO11 detector training & evaluation script
+├── Dockerfile / docker-compose.yml
+├── pytest.ini
+├── models/
+│   ├── plate_detector_yolo.onnx   # Cross-platform YOLOv8n detector (12 MB)
+│   ├── plate_detector_yolo.pt     # PyTorch source weights (6.2 MB)
+│   └── char_cnn.keras             # Legacy synthetic-font character CNN
+├── src/
+│   ├── yolo_plate_finder.py       # Pure ONNX Runtime / PyTorch detector wrapper
+│   ├── indian_plate_ocr.py        # Fast RapidOCR + 2D ordering + Indian syntax validator
+│   ├── pipeline.py                # End-to-end ANPR pipeline + per-track OCR cache
+│   ├── plate_finder.py            # Legacy classical OpenCV PlateFinder & char segmenter
+│   └── ocr.py                     # Abstract Recognizer + legacy Keras / TFLite / Tesseract
+├── tests/                         # 29 pytest unit, integration, and API contract tests
+├── docs/assets/                   # Evaluation plots & side-by-side comparison images
+├── DEMO_WORKFLOW.md               # Step-by-step live presenter guide
+└── requirements.txt
 ```
 
 ---
 
-## Getting Started
-
-### Prerequisites
-- Python 3.9 or higher
-
-### Installation
-
-```bash
-# 1. Clone the repository
-git clone https://github.com/ranaabhishek0702-dotcom/LicensePlateReader-LPR-.git
-cd LicensePlateReader-LPR-
-
-# 2. Set up a virtual environment (recommended)
-python3 -m venv venv
-source venv/bin/activate  # On Windows use: venv\Scripts\activate
-
-# 3. Install required packages
-pip install -r requirements.txt
-```
+## Known Limitations
+- **Tiny / heavily blurred plates (< 20 px tall):** difficult for single-frame OCR; multi-frame super-resolution or tracking fusion would improve readability further.
+- **Noisy labels in raw OCR test split:** ~5.5% of raw labels in the benchmark dataset contain minor typos (e.g., `WB02W9S3S`, `MH20TC189B`), so true real-world character accuracy is slightly higher than strict exact match.
+- **Night / extreme-glare CCTV:** adding dedicated low-light and headlight-glare frames to detector training is the highest-value next step for 24/7 CCTV deployments.
 
 ---
 
-## Usage
-
-### 1. Real-Time Video Processing & Recognition
-Run the live video pipeline on any recorded video file or stream:
-
-```bash
-python3 main.py path/to/video.mp4
-
-# Custom options: specify CNN model and log unique detected plates to CSV
-python3 main.py path/to/video.mp4 --model models/char_cnn.keras --csv output/detections.csv
-```
-
-#### Interactive Keyboard Controls:
-| Key | Action |
-| :---: | :--- |
-| `d` | Detected plates view with bounding boxes, text badges, and live FPS |
-| `g` | 2x2 multi-stage grid view (Original, Gray, Blur, Vertical Edges) |
-| `1` | Original BGR stream |
-| `2` | Grayscale stream |
-| `3` | Gaussian blurred stream |
-| `4` | Vertical edges (Sobel-X) stream |
-| `s` | Save current frame snapshot to `output/snapshot_frame_<N>.jpg` |
-| `SPACE` | Pause / resume playback |
-| `q` | Exit application |
-
-### 2. Single-Image Diagnostics & Stage Visualization
-To analyze a single image and inspect every intermediate image processing step:
-
-```bash
-python3 debug_plate_finder.py path/to/car.jpg --output output/
-```
-
-This exports 7 sequential diagnostic artifacts to the output directory:
-1. `01_blur.jpg`: Gaussian smoothed frame ($7 \times 7$)
-2. `02_gray.jpg`: Grayscale luminance channel
-3. `03_sobel.jpg`: Vertical edge gradient magnitude (Sobel-X)
-4. `04_threshold.jpg`: Otsu threshold binary mask
-5. `05_closed.jpg`: Morphological closing ($22 \times 3$ kernel)
-6. `06_all_contours.jpg`: All extracted external contours
-7. `07_validated_contours.jpg`: Validated plate candidates annotated with geometry metrics
-
-### 3. Character Segmentation & Patch Extraction
-To segment and isolate individual alphanumeric character images from a license plate:
-
-```bash
-python3 debug_char_segmentation.py path/to/car.jpg --output output/segmentation/
-```
-
-This pipeline generates:
-- `01_cropped_plate.jpg`: Isolated license plate crop
-- `02_clean_plate.jpg`: Refined plate ROI from adaptive contour detection
-- `03_v_channel.jpg`: Extracted HSV Value channel
-- `04_adaptive_thresh.jpg`: Inverted adaptive threshold binary mask
-- `05_char_candidates_mask.jpg`: Convex hull candidate mask
-- `06_annotated_plate.jpg`: Plate image with numbered character bounding boxes
-- `chars/char_XX.jpg`: Isolated character patches sorted horizontally left-to-right
-
-### 4. Character Recognition & Backend Comparison
-Train the custom Keras CNN character classifier:
-
-```bash
-# Trains lightweight CNN on synthetic augmented plate glyphs (zero external download)
-python3 train.py --epochs 12
-```
-
-Run side-by-side recognition across Tesseract and the trained Keras CNN:
-
-```bash
-python3 compare_ocr.py path/to/car.jpg
-```
-
-### 5. Edge Model Export & Latency Benchmarking
-Export the trained Keras classifier to TensorFlow Lite (FP32, FP16, and dynamic-range INT8):
-
-```bash
-python3 export_tflite.py --model models/char_cnn.keras --output-dir output/models
-```
-
-Profile stage-by-stage latency across preprocessing, localization, segmentation, OCR inference, and temporal tracking:
-
-```bash
-# Profile default Keras CNN (batched forward pass) + compare all OCR modes
-python3 benchmark.py data/sample_car.jpg --iterations 30 --output-json output/benchmark.json
-
-# Profile an exported TFLite model end-to-end
-python3 benchmark.py data/sample_car.jpg --tflite output/models/char_cnn_fp16.tflite
-```
-
-Measured reference snapshot on `data/sample_car.jpg` (800x500, 10 segmented characters, ground truth `DL01AB1234`, CPU, 30 timed iterations after 5 warmup):
-
-| OCR Variant | Artifact Size | Match vs Keras | OCR Latency (10 chars) | End-to-End Throughput |
-| :--- | :---: | :---: | :---: | :---: |
-| Keras `model.predict` (sequential) | 5,046.1 KB | baseline | 186.10 ms | — |
-| Keras `__call__` (batched) | 5,046.1 KB | 100.0% | 4.91 ms | 107.4 FPS (9.31 ms/frame) |
-| TFLite FP32 (per-char) | 1,666.7 KB | 100.0% | 1.47 ms | — |
-| TFLite FP16 (per-char) | 838.2 KB | 100.0% | 1.43 ms | 230.2 FPS (4.34 ms/frame) |
-| TFLite INT8 dynamic range (per-char) | 426.0 KB | 100.0% | 0.70 ms | 284.0 FPS (3.52 ms/frame) |
-
-> **Note:** Dynamic-range INT8 achieved 11.8x compression and 100.0% agreement (`max diff = 1.06e-03`) on the test image after fixing training/inference preprocessing alignment; always validate quantized models on a labeled held-out dataset before deploying.
-
----
-
-## Configuration & Tuning Parameters
-
-Plate detection thresholds can be configured when initializing `PlateFinder`:
-
-| Parameter | Default | Description |
-| :--- | :---: | :--- |
-| `min_area` | `800` | Minimum bounding box pixel area |
-| `max_area` | `50000` | Maximum bounding box pixel area |
-| `min_ratio` | `2.0` | Minimum aspect ratio (width / height) |
-| `max_ratio` | `6.0` | Maximum aspect ratio (width / height) |
-| `max_tilt` | `15.0` | Maximum allowed angle deviation (degrees) from horizontal |
-
----
-
-## License
-
-Distributed under the MIT License. See [LICENSE](LICENSE) for more information.
+## License & Credits
+- Code released under the **MIT License** — see [LICENSE](LICENSE).
+- Plate detection dataset: [Indian Number Plate v3](https://universe.roboflow.com/quobotic/indian-number-plate/dataset/3) (CC BY 4.0).
+- OCR engine: [RapidOCR](https://github.com/RapidAI/RapidOCR) (Apache 2.0, ONNX Runtime).
+- Detector architecture: [Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics).

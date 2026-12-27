@@ -1,0 +1,9 @@
+services:
+  platesight:
+    build: .
+    container_name: platesight-anpr
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./output:/app/output
+    restart: unless-stopped
