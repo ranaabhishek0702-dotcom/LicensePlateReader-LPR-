@@ -28,7 +28,7 @@ Powered by a custom-trained **YOLOv8n (ONNX Runtime)** detector + optimized **Ra
   <br />
   <sub>Tracking an angled 2-line scooter plate in real traffic: occluded amber read (<code>MH49BE55</code>) upgrades to verified emerald (<code>MH49BE5557</code>, 93%, cache hit).</sub>
   <br /><br />
-  <a href="docs/assets/lpr_demo.mp4"><strong>▶ Watch Full 62s HD Demo Video (1280×720 MP4, 2.4 MB)</strong></a>
+  <a href="https://github.com/ranaabhishek0702-dotcom/LicensePlateReader-LPR-/raw/main/docs/assets/lpr_demo.mp4"><strong>▶ Download / Play Full 62s HD Demo Video (1280×720 MP4, 2.4 MB)</strong></a>
 </p>
 
 ## Visual Comparison (Classical OpenCV vs. YOLOv8n ONNX + RapidOCR)
