@@ -5,19 +5,21 @@
 **Cross-platform, end-to-end Indian ANPR for all vehicle types** — cars, SUVs, bikes, scooters, autos, buses, and trucks (1-line & 2-line plates).  
 Powered by a custom-trained **YOLOv8n (ONNX Runtime)** detector + optimized **RapidOCR** + **minimum-edit Indian plate syntax validator** + **FastAPI Web Console**.
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![Python](https://img.shields.io/badge/Python-3.10%20to%203.12-3776AB?logo=python&logoColor=white)
 ![ONNX Runtime](https://img.shields.io/badge/ONNX%20Runtime-CoreML%20%7C%20CUDA%20%7C%20CPU-005CED?logo=onnx&logoColor=white)
 ![YOLOv8](https://img.shields.io/badge/Detector-YOLOv8n%20mAP%4050%2099.0%25-10B981)
 ![FastAPI](https://img.shields.io/badge/API-FastAPI%20%2B%20WebSocket-009688?logo=fastapi&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)
 ![Tests](https://img.shields.io/badge/Tests-31%20passing-brightgreen)
-![License](https://img.shields.io/badge/License-MIT-blue)
+![License](https://img.shields.io/badge/Code%20MIT%20%C2%B7%20Weights%20AGPL--3.0-blue)
 
 [Demo](#demo) · [Quick Start](#quick-start) · [Use the Model in Python](#use-the-model-in-python) · [Model Card](#model-card) · [Benchmarks](#benchmarks) · [API Reference](#api-reference)
 
 </div>
 
 ---
+
+> **▶ Live demo: [platesight-in.onrender.com](https://platesight-in.onrender.com)** — upload a photo and get the plate boxes plus the recognised text in the browser. Demo source: [platesight-in](https://github.com/ranaabhishek0702-dotcom/platesight-in). It runs on a free instance, so the first visit after a quiet spell can take 30-60 seconds to wake.
 
 > **Zero PyTorch / TensorFlow required at runtime.** Runs natively via ONNX Runtime on **Apple Silicon (CoreML)**, **NVIDIA GPUs (CUDA)**, and **CPU** across macOS, Linux, Windows, cloud containers, and Raspberry Pi.
 
@@ -41,6 +43,12 @@ Right: trained `plate_detector_yolo.onnx` + RapidOCR + Indian syntax validator (
 ---
 
 ## Benchmarks
+
+**Provenance:** every number in this section is repo-reported. It was measured by this project on
+its own held-out splits; it has not been independently reproduced or audited. The detector is a
+YOLOv8n fine-tune trained here. The OCR engine is **third-party**: RapidOCR with pretrained PP-OCR
+models, not trained by this project, so the OCR accuracy numbers measure RapidOCR plus the
+post-processing and syntax validator in `src/indian_plate_ocr.py`.
 
 Evaluated on strictly held-out, zero-leakage test splits (verified 0 MD5 and 0 source-image overlap across `train` / `valid` / `test`).
 
@@ -100,6 +108,10 @@ Pretrained weights are included directly in [`models/`](models/):
 ---
 
 ## Quick Start
+
+**Python 3.10, 3.11 or 3.12.** Python 3.13 will not work: `rapidocr-onnxruntime` declares
+`Requires-Python <3.13` on every published version, so `pip install -r requirements.txt` fails
+there before anything else runs. Use 3.12 if you are starting fresh.
 
 ### 1. Run the Web Console (Recommended)
 ```bash
@@ -298,7 +310,20 @@ python3 -c "from ultralytics import YOLO; YOLO('models/plate_detector_yolo.pt').
 ---
 
 ## License & Credits
-- Code released under the **MIT License** — see [LICENSE](LICENSE).
+
+**Code: MIT. Weights: AGPL-3.0.** These are two different things in this repo and the difference matters.
+
+- **Source code** in this repository (`src/`, `app.py`, `main.py`, training and eval scripts) is
+  released under the **MIT License** — see [LICENSE](LICENSE). Use it, change it, ship it.
+- **Model weights** — `models/plate_detector_yolo.onnx`, `models/plate_detector_yolo.pt` and the
+  INT8 variants — are a fine-tune of **Ultralytics YOLOv8**, and Ultralytics licenses YOLOv8 and
+  its derivatives under **AGPL-3.0**. The weights therefore carry AGPL-3.0, not MIT. If you run
+  them as part of a network service, AGPL-3.0 asks you to offer the corresponding source, and
+  redistributing them means passing those terms on. If you need them under other terms, that
+  requires a commercial licence from Ultralytics or a detector retrained on a permissive
+  architecture.
+- **The OCR models** bundled with RapidOCR are third-party pretrained weights under their own
+  terms, not trained or licensed by this project.
 - Plate detection dataset: [Indian Number Plate v3](https://universe.roboflow.com/quobotic/indian-number-plate/dataset/3) (CC BY 4.0).
 - OCR engine: [RapidOCR](https://github.com/RapidAI/RapidOCR) (Apache 2.0, ONNX Runtime).
 - Detector architecture: [Ultralytics YOLOv8](https://github.com/ultralytics/ultralytics).

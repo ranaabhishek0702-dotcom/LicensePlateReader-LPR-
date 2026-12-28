@@ -1,8 +1,12 @@
+# Requires Python 3.10, 3.11 or 3.12.
+# rapidocr-onnxruntime declares Requires-Python <3.13 on every published version, so on
+# Python 3.13 `pip install -r requirements.txt` fails at that package. Use 3.12 if unsure.
+#
 # Core cross-platform runtime (runs on macOS, Linux, Windows, Raspberry Pi, cloud CPU)
 opencv-python>=4.8.0
 numpy>=1.24.0
 onnxruntime>=1.16.0
-rapidocr-onnxruntime>=1.3.0
+rapidocr-onnxruntime>=1.3.0,<2
 scikit-image>=0.20.0
 imutils>=0.5.4
 
