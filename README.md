@@ -1,3 +1,6 @@
+> **Archived. Superseded by [platesight-tracker](https://github.com/ranaabhishek0702-dotcom/platesight-tracker).**
+> Kept for history: this is the original training and evaluation project, where the YOLOv8n plate detector was trained and benchmarked. Development continues in platesight-tracker.
+
 <div align="center">
 
 # PlateSight IN — Indian Automatic Number Plate Recognition
